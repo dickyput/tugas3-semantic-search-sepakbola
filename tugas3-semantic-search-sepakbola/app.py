@@ -308,4 +308,221 @@ with st.sidebar:
     st.caption("• Fusion: Reciprocal Rank Fusion (RRF)")
 
 # ---------------------------------------------------------------------------
-# 6.
+# 6. HERO BANNER (HEADER WEBSITE)
+# ---------------------------------------------------------------------------
+st.markdown(
+    f"""
+    <div class="hero-box">
+        <div class="hero-title">⚽ BolaSearch — Semantic News Engine</div>
+        <div class="hero-sub">
+            Temukan berita sepakbola lebih cepat dan akurat menggunakan pencarian klasik
+            (BM25 &amp; TF-IDF), Semantic Search berbasis Transformer, dan Hybrid Search (RRF).
+        </div>
+        <div class="hero-pills">
+            <span class="hero-pill">📰 {len(df)} Artikel Terindeks</span>
+            <span class="hero-pill">🏆 {df['kategori'].nunique()} Kategori Liga</span>
+            <span class="hero-pill">🤖 Multilingual-E5-Small</span>
+            <span class="hero-pill">⚡ Hybrid RRF</span>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ---------------------------------------------------------------------------
+# 7. FUNGSI PENCARIAN
+# ---------------------------------------------------------------------------
+def run_search(selected_method: str, query_text: str, limit: int, rrf_k: int):
+    allowed_ids = (
+        set(df[df["kategori"].isin(kategori_filter)]["doc_id"])
+        if kategori_filter
+        else set(df["doc_id"])
+    )
+
+    if selected_method == "BM25":
+        raw_res = bm25.search(query_text)
+    elif selected_method == "TF-IDF (VSM)":
+        raw_res = tfidf.search(query_text)
+    else:
+        model = load_semantic_model()
+        doc_emb = compute_doc_embeddings(model, df["content"].tolist())
+        q_emb = model.encode(["query: " + query_text], normalize_embeddings=True)[0]
+        scores = doc_emb @ q_emb
+        order = np.argsort(scores)[::-1]
+        sem_res = [(df.iloc[i]["doc_id"], float(scores[i])) for i in order]
+        if selected_method == "Semantic (E5-Small)":
+            raw_res = sem_res
+        else:
+            bm25_res = bm25.search(query_text)
+            raw_res = rrf_fuse([bm25_res, sem_res], k_rrf=rrf_k)
+
+    filtered = [(d, s) for d, s in raw_res if d in allowed_ids]
+    return filtered[:limit]
+
+
+# ---------------------------------------------------------------------------
+# 8. NAVIGASI TAB UTAMA
+# ---------------------------------------------------------------------------
+tab_search, tab_eval, tab_data = st.tabs(
+    ["🔎 Pencarian Berita", "📊 Evaluasi Metrik IR", "📁 Eksplorasi Koleksi"]
+)
+
+# --- TAB 1: PENCARIAN ---
+with tab_search:
+    if "query_input" not in st.session_state:
+        st.session_state["query_input"] = "pemain MU dihukum karena mengkritik petinggi klub"
+
+    # Baris Pencarian Utama
+    col_in, col_btn = st.columns([5, 1])
+    with col_in:
+        query = st.text_input(
+            "Cari berita sepakbola:",
+            key="query_input",
+            label_visibility="collapsed",
+            placeholder="Ketik kata kunci atau kalimat pertanyaan (contoh: kiper keturunan bangga bela timnas)...",
+        )
+    with col_btn:
+        search_clicked = st.button("Cari 🔎", type="primary", use_container_width=True)
+
+    # Tombol Rekomendasi Kueri Cepat
+    st.caption("Coba kueri populer:")
+    contoh_list = [
+        "pemain MU dihukum karena mengkritik petinggi klub",
+        "pelanggaran keras gelandang liverpool diusir wasit",
+        "insiden pelemparan bus pemain muda persib",
+        "vinicius kartu merah diskors el clasico",
+    ]
+    chip_cols = st.columns(len(contoh_list))
+    for i, contoh in enumerate(contoh_list):
+        if chip_cols[i].button(f"✨ {contoh[:28]}...", key=f"chip_{i}", use_container_width=True):
+            st.session_state["query_input"] = contoh
+            st.rerun()
+
+    st.markdown("---")
+
+    if query.strip():
+        if method == "Bandingkan Semua Metode":
+            st.subheader(f"Perbandingan Top-{top_k} Metode untuk: *\"{query}\"*")
+            cols = st.columns(2)
+            all_methods = [
+                "BM25",
+                "TF-IDF (VSM)",
+                "Semantic (E5-Small)",
+                "Hybrid (BM25 + Semantic RRF)",
+            ]
+            for idx, m in enumerate(all_methods):
+                with cols[idx % 2]:
+                    st.markdown(f"#### {m}")
+                    with st.spinner(f"Menjalankan {m}..."):
+                        res = run_search(m, query, top_k, k_rrf)
+                    for rank, (doc_id, score) in enumerate(res, 1):
+                        info = doc_map[doc_id]
+                        st.markdown(
+                            f"""
+                            <div class="news-card" style="padding:0.9rem 1rem;">
+                                <div class="card-header">
+                                    <div class="card-title" style="font-size:0.98rem;">
+                                        <a href="{info['url']}" target="_blank">{rank}. {info['title']}</a>
+                                    </div>
+                                    <span class="badge-score">{score:.4f}</span>
+                                </div>
+                                <div class="badge-row" style="margin-bottom:0;">
+                                    <span class="badge-rank">{doc_id}</span>
+                                    <span class="badge-league">{info['kategori']}</span>
+                                </div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+        else:
+            with st.spinner(f"Mencari berita terbaik dengan {method}..."):
+                results = run_search(method, query, top_k, k_rrf)
+
+            st.markdown(f"Menampilkan **{len(results)} hasil teratas** menggunakan metode **{method}**")
+            if not results:
+                st.info("Tidak ada berita yang cocok dengan filter kategori liga saat ini.")
+
+            for rank, (doc_id, score) in enumerate(results, 1):
+                info = doc_map[doc_id]
+                snippet_html = highlight_html(info["content"], query)
+                crawl_date = str(info.get("crawl_date", ""))[:10]
+                st.markdown(
+                    f"""
+                    <div class="news-card">
+                        <div class="card-header">
+                            <div class="card-title">
+                                <a href="{info['url']}" target="_blank">{info['title']}</a>
+                            </div>
+                            <span class="badge-score">Skor: {score:.4f}</span>
+                        </div>
+                        <div class="badge-row">
+                            <span class="badge-rank">#{rank} • {doc_id}</span>
+                            <span class="badge-league">{info['kategori']}</span>
+                            <span style="opacity:0.65;">📅 {crawl_date}</span>
+                        </div>
+                        <div class="card-snippet">{snippet_html}</div>
+                        <a class="card-link" href="{info['url']}" target="_blank">Baca artikel selengkapnya ↗</a>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+# --- TAB 2: EVALUASI METRIK ---
+with tab_eval:
+    st.subheader("Performa Sistem Information Retrieval (Q1–Q15)")
+    tables = load_eval_tables(str(OUT_DIR))
+    if not tables:
+        st.info("File hasil evaluasi di folder `outputs/` belum ditemukan.")
+    else:
+        if "all" in tables:
+            st.markdown("#### Ringkasan Rata-rata Semua Kueri (Q1–Q15)")
+            st.dataframe(tables["all"], use_container_width=True, hide_index=True)
+            chart_df = tables["all"].set_index("metode")
+            cols_plot = [c for c in ["P@5", "R@5", "MRR", "AP@10", "NDCG@10"] if c in chart_df.columns]
+            if cols_plot:
+                st.bar_chart(chart_df[cols_plot])
+
+        c1, c2 = st.columns(2)
+        with c1:
+            if "kw" in tables:
+                st.markdown("#### Kueri Kata Kunci (Q1–Q10)")
+                st.dataframe(tables["kw"], use_container_width=True, hide_index=True)
+        with c2:
+            if "pf" in tables:
+                st.markdown("#### Kueri Parafrasa / Semantik (Q11–Q15)")
+                st.dataframe(tables["pf"], use_container_width=True, hide_index=True)
+
+        if "pq" in tables:
+            with st.expander("Lihat rincian skor per kueri (Q1–Q15)"):
+                st.dataframe(tables["pq"], use_container_width=True, hide_index=True)
+
+# --- TAB 3: EKSPLORASI DATASET ---
+with tab_data:
+    st.subheader("Statistik & Daftar Koleksi Berita")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total Artikel Valid", len(df))
+    m2.metric("Jumlah Kategori Liga", df["kategori"].nunique())
+    avg_words = df["clean_content"].str.split().str.len().mean()
+    m3.metric("Rata-rata Kata/Artikel", f"{avg_words:.1f}")
+
+    st.markdown("#### Distribusi Artikel per Kategori Liga")
+    st.bar_chart(df["kategori"].value_counts())
+
+    st.markdown("#### Jelajahi Artikel")
+    filter_judul = st.text_input("Filter judul berita:", placeholder="Ketik kata kunci judul...")
+    view_df = df[["doc_id", "title", "kategori", "url"]]
+    if filter_judul.strip():
+        view_df = view_df[view_df["title"].str.contains(filter_judul, case=False, na=False)]
+    st.dataframe(view_df, use_container_width=True, hide_index=True)
+
+# ---------------------------------------------------------------------------
+# 9. FOOTER
+# ---------------------------------------------------------------------------
+st.markdown(
+    """
+    <div class="custom-footer">
+        ⚽ <strong>BolaSearch</strong> • Tugas 3 Temu Kembali Informasi Modern • Dibangun dengan Streamlit &amp; Sentence-Transformers
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
